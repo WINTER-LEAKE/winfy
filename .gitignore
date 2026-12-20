@@ -1,0 +1,17 @@
+# Build outputs
+*.exe
+dist/
+build/
+logs/
+_old-from-D/
+
+# Runtime / logs
+*.log
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+.idea/
