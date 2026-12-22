@@ -154,7 +154,7 @@ attribution are listed in `THIRD-PARTY-NOTICES.md`.
 ## Marketplace + Spotify updates
 
 - Setup enables the Spicetify Marketplace when its files are present (bundled in `assets\marketplace`).
-- A hidden guard (`scripts\spicetify-guard.ps1`, started by `WinFy Guard.lnk` at sign-in) detects Spotify version changes — or a Marketplace route missing from the patched bundle — and re-applies the Spicetify patch automatically.
+- A hidden guard (`scripts\spicetify-guard.ps1`, started by `WinFy Guard.lnk` at sign-in) runs a **startup check**. If Spotify Desktop or the Spicetify CLI is not installed, it logs that and exits immediately.
+- When Spotify's executable reports a newer version than the Spicetify config (i.e. Spotify updated itself), the patched bundle is stale, or the Marketplace route is missing, the guard **auto-updates on the spot** — even if a Spotify window is open: it closes Spotify, keeps `custom_apps = marketplace`, sets `current_theme = marketplace` if no theme is chosen, re-applies the Spicetify patch (`spicetify backup apply -n`, with `apply` / `restore backup apply` fallbacks), relaunches Spotify, then exits.
 - After the patch check, the guard runs a **startup health check**: it waits for Spotify's window, verifies it responds, and exits. If Spotify is closed it starts it; if the window is hung it restarts Spotify; if it still fails it re-applies Spicetify, checks once more, then exits.
-- The guard never closes a *responsive* Spotify window while re-applying a patch; it retries at the next sign-in. A hung window is restarted.
-- Guard log: `logs\spicetify-guard.log` (includes `Health check: OK` / `FAILED` lines).
+- Guard log: `logs\spicetify-guard.log` (includes `Auto-update needed`, `Re-apply complete`, `Health check: OK` / `FAILED` lines).

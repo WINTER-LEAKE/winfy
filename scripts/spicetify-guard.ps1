@@ -36,12 +36,18 @@ function Write-GuardLog {
     } catch { }
 }
 
-function Get-ConfigVersion {
+function Get-ConfigSetting {
+    param([string]$Key)
     if (-not (Test-Path -LiteralPath $script:Config)) { return '' }
+    $pattern = '^\s*' + [regex]::Escape($Key) + '\s*=\s*(.*?)\s*$'
     foreach ($line in (Get-Content -LiteralPath $script:Config -Encoding UTF8 -ErrorAction SilentlyContinue)) {
-        if ($line -match '^\s*version\s*=\s*(.+?)\s*$') { return $Matches[1].Trim() }
+        if ($line -match $pattern) { return $Matches[1].Trim() }
     }
     return ''
+}
+
+function Get-ConfigVersion {
+    return Get-ConfigSetting -Key 'version'
 }
 
 function Test-MarketplaceInjected {
@@ -88,6 +94,21 @@ function Invoke-Spicetify {
             } catch { }
         }
     }
+}
+
+function Invoke-SpicetifyPatch {
+    param([string]$XpuiSpa)
+    # A fresh Spotify update ships xpui.spa: combined backup+apply re-bases the
+    # backup on the new version (same sequence WinFy.engine.ps1 uses for repair).
+    if (Test-Path -LiteralPath $XpuiSpa) {
+        $patch = Invoke-Spicetify @('backup', 'apply', '-n')
+        if ($patch.ExitCode -eq 0) { return $patch }
+        Write-GuardLog ('spicetify backup apply failed (exit ' + $patch.ExitCode + '): ' + $patch.Output + ' - trying apply')
+    }
+    $patch = Invoke-Spicetify @('apply', '-n')
+    if ($patch.ExitCode -eq 0) { return $patch }
+    Write-GuardLog ('spicetify apply failed (exit ' + $patch.ExitCode + '): ' + $patch.Output + ' - trying restore backup apply')
+    return (Invoke-Spicetify @('restore', 'backup', 'apply', '-n'))
 }
 
 function Stop-SpotifyAll {
@@ -184,13 +205,10 @@ function Invoke-SpotifyHealthCheck {
         Write-GuardLog 'Could not close Spotify for repair'
         return $false
     }
-    $backup = Invoke-Spicetify @('backup')
-    if ($backup.ExitCode -ne 0) {
-        Write-GuardLog ('Health backup failed (exit ' + $backup.ExitCode + '): ' + $backup.Output + ' - continuing with apply')
-    }
-    $apply = Invoke-Spicetify @('apply', '-n')
-    if ($apply.ExitCode -ne 0) {
-        Write-GuardLog ('Health apply failed (exit ' + $apply.ExitCode + '): ' + $apply.Output)
+    $xpuiSpa = Join-Path $script:SpotifyDir 'Apps\xpui.spa'
+    $patch = Invoke-SpicetifyPatch -XpuiSpa $xpuiSpa
+    if ($patch.ExitCode -ne 0) {
+        Write-GuardLog ('Health apply failed (exit ' + $patch.ExitCode + '): ' + $patch.Output)
     } else {
         Write-GuardLog 'Health re-apply complete'
     }
@@ -221,11 +239,11 @@ try {
     Write-GuardLog 'Mutex acquired'
 
     if (-not (Test-Path -LiteralPath $script:SpotifyExe)) {
-        Write-GuardLog 'Spotify Desktop not found; nothing to do'
+        Write-GuardLog 'Spotify Desktop is not installed; exiting'
         exit 0
     }
     if (-not (Test-Path -LiteralPath $script:SpicetifyExe)) {
-        Write-GuardLog 'Spicetify CLI not found; nothing to do'
+        Write-GuardLog 'Spicetify CLI is not installed; exiting'
         exit 0
     }
 
@@ -251,6 +269,11 @@ try {
         Start-Sleep -Seconds 5
     }
 
+    if (-not (Test-Path -LiteralPath $script:SpotifyExe)) {
+        Write-GuardLog 'Spotify Desktop files are missing after update check; exiting'
+        exit 0
+    }
+
     $exeVersion = ''
     try { $exeVersion = ([string](Get-Item -LiteralPath $script:SpotifyExe).VersionInfo.FileVersion).Trim() } catch { }
     $configVersion = Get-ConfigVersion
@@ -269,34 +292,23 @@ try {
     if ($versionOk -and $patchPresent -and (-not $spaPresent) -and $marketplaceInjected) {
         Write-GuardLog ('Up to date (Spotify ' + $exeVersion + ')')
         Invoke-SpotifyHealthCheck | Out-Null
+        Write-GuardLog 'Up to date and healthy; exiting'
         exit 0
     }
     if ($versionOk -and $patchPresent -and (-not $spaPresent) -and (-not $marketplaceInjected)) {
         Write-GuardLog 'Marketplace route is missing from the Spotify bundle - re-applying'
     }
 
+    # Auto-update: never defer. When Spotify updated itself (or the patch is
+    # stale/missing), close Spotify even if its window is responsive, re-apply
+    # the Spicetify patch, relaunch, verify health, then exit.
     $running = @(Get-Process -Name Spotify -ErrorAction SilentlyContinue)
-    $visible = @($running | Where-Object {
-        $_.MainWindowHandle -ne 0 -and (Test-WindowResponsive -Handle ([IntPtr]$_.MainWindowHandle))
-    })
-    if ($visible.Count -gt 0) {
-        Write-GuardLog ('Update needs re-apply (' + $configVersion + ' -> ' + $exeVersion + ') but a responsive Spotify window is open; deferring to next sign-in')
-        exit 0
-    }
-
     $wasRunning = ($running.Count -gt 0)
-    Write-GuardLog ('Re-applying Spicetify (' + $configVersion + ' -> ' + $exeVersion + '), Spotify processes=' + $running.Count)
+    Write-GuardLog ('Auto-update needed (config=' + $configVersion + ' exe=' + $exeVersion + ' patch=' + $patchPresent + ' spa=' + $spaPresent + ' injected=' + $marketplaceInjected + '), Spotify processes=' + $running.Count)
 
     if (-not (Stop-SpotifyAll)) {
         Write-GuardLog 'Could not close Spotify; giving up this round'
         exit 0
-    }
-
-    $backup = Invoke-Spicetify @('backup')
-    if ($backup.ExitCode -ne 0) {
-        Write-GuardLog ('spicetify backup failed (exit ' + $backup.ExitCode + '): ' + $backup.Output + ' - continuing with apply')
-    } else {
-        Write-GuardLog ('spicetify backup exit=' + $backup.ExitCode)
     }
 
     if ($marketplacePresent) {
@@ -308,9 +320,20 @@ try {
         }
     }
 
-    $apply = Invoke-Spicetify @('apply', '-n')
-    if ($apply.ExitCode -ne 0) {
-        Write-GuardLog ('spicetify apply failed (exit ' + $apply.ExitCode + '): ' + $apply.Output)
+    # Marketplace theme installs require current_theme=marketplace when no theme is chosen.
+    $currentTheme = Get-ConfigSetting -Key 'current_theme'
+    if ([string]::IsNullOrWhiteSpace($currentTheme)) {
+        $themeCfg = Invoke-Spicetify @('config', 'current_theme', 'marketplace')
+        if ($themeCfg.ExitCode -ne 0) {
+            Write-GuardLog ('spicetify config current_theme failed (exit ' + $themeCfg.ExitCode + '): ' + $themeCfg.Output)
+        } else {
+            Write-GuardLog 'spicetify config current_theme=marketplace'
+        }
+    }
+
+    $patch = Invoke-SpicetifyPatch -XpuiSpa $xpuiSpa
+    if ($patch.ExitCode -ne 0) {
+        Write-GuardLog ('spicetify patch failed (exit ' + $patch.ExitCode + '): ' + $patch.Output)
     } else {
         $newVersion = Get-ConfigVersion
         $routeOk = Test-Path -LiteralPath (Join-Path $xpuiDir 'spicetify-routes-marketplace.js')
@@ -323,6 +346,7 @@ try {
         Write-GuardLog 'Spotify relaunched minimized'
     }
     Invoke-SpotifyHealthCheck | Out-Null
+    Write-GuardLog 'Auto-update complete; exiting'
     exit 0
 } catch {
     Write-GuardLog ('Guard error: ' + $_.Exception.Message)

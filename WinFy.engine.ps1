@@ -703,6 +703,20 @@ function Enable-Marketplace {
     } else {
         Write-Log 'Spicetify Marketplace enabled' 'ok'
     }
+    # Marketplace refuses to install themes unless current_theme is the sentinel value.
+    # Only fill it when the user has no theme set, so a chosen theme is never overwritten.
+    $currentTheme = Get-IniValue -Path $script:SpicetifyConfig -Section 'Setting' -Key 'current_theme'
+    if ([string]::IsNullOrWhiteSpace($currentTheme)) {
+        $currentTheme = Get-IniValue -Path $script:SpicetifyConfig -Section 'AdditionalOptions' -Key 'current_theme'
+    }
+    if ([string]::IsNullOrWhiteSpace($currentTheme)) {
+        $themeCode = Invoke-Native -FilePath $Spicetify -Arguments @('config', 'current_theme', 'marketplace') -Label 'spicetify config current_theme marketplace'
+        if ($themeCode -ne 0) {
+            Write-Log 'Could not set current_theme=marketplace for Marketplace themes (config command failed)' 'warn'
+        } else {
+            Write-Log 'Marketplace theme mode enabled (current_theme=marketplace)' 'ok'
+        }
+    }
 }
 
 function Get-Status {
